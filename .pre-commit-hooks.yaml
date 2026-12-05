@@ -1,0 +1,14 @@
+- id: pgmlint
+  name: pgmlint (unsafe SQL migrations)
+  description: Detect unsafe PostgreSQL operations in .sql files
+  entry: pgmlint lint
+  language: python
+  types: [sql]
+
+- id: pgmlint-alembic
+  name: pgmlint (alembic offline)
+  description: Run Alembic in offline mode and lint the generated SQL
+  entry: pgmlint alembic
+  language: system
+  pass_filenames: false
+  files: versions/.*\.py$
