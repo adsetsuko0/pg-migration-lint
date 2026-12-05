@@ -81,3 +81,15 @@ Suppressions should be used sparingly and only when the operation has been revie
 MigrationLint is an early-stage project. It currently supports SQL analysis with `pglast`, nine detection rules, Alembic offline SQL generation, configuration, and rule suppressions.
 
 Tests are written with `pytest`; code quality is checked with Ruff.
+
+## pre-commit
+
+Add to your project's `.pre-commit-config.yaml`:
+
+```yaml
+repos:
+  - repo: https://github.com/adsetsuko0/pg-migration-lint
+    rev: v0.1.0
+    hooks:
+      - id: pgmlint
+```

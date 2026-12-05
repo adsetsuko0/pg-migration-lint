@@ -1,0 +1,40 @@
+name: "pg-migration-lint"
+description: "Detect unsafe PostgreSQL migrations (index builds, table rewrites, missing lock_timeout, ...)"
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  paths:
+    description: "SQL files or directories to lint (space-separated)"
+    default: "."
+  format:
+    description: "text | json | sarif | github"
+    default: "github"
+  fail-on:
+    description: "error | warning | never"
+    default: "error"
+  output:
+    description: "Write the report to this file (json/sarif)"
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - name: Install pgmlint
+      shell: bash
+      run: python -m pip install "${{ github.action_path }}"
+    - name: Lint
+      shell: bash
+      env:
+        PATHS: ${{ inputs.paths }}
+        FORMAT: ${{ inputs.format }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        OUTPUT: ${{ inputs.output }}
+      run: |
+        ARGS=(--format "$FORMAT" --fail-on "$FAIL_ON")
+        if [ -n "$OUTPUT" ]; then ARGS+=(--output "$OUTPUT"); fi
+        pgmlint lint $PATHS "${ARGS[@]}"

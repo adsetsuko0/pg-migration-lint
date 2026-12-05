@@ -1,0 +1,31 @@
+name: Lint examples
+on: [push, pull_request]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  pgmlint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: SARIF report
+        uses: ./
+        with:
+          paths: examples/bad.sql
+          format: sarif
+          output: results.sarif
+          fail-on: never
+
+      - uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: results.sarif
+
+      - name: Annotations
+        uses: ./
+        with:
+          paths: examples/bad.sql
+          format: github
+          fail-on: never
