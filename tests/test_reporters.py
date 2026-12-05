@@ -23,6 +23,7 @@ def test_sarif_structure():
     assert loc["region"]["startLine"] == 1
     assert loc["artifactLocation"]["uri"] == "m.sql"
     assert {"MIG001", "MIG010"} <= {r["id"] for r in run["tool"]["driver"]["rules"]}
+    assert run["tool"]["driver"]["rules"][0]["helpUri"].endswith("docs/rules/MIG001.md")
 
 
 def test_github_annotation():

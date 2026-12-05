@@ -11,7 +11,6 @@ from .alembic_support import find_revision_file, generate_sql, split_by_revision
 from .config import load_config
 from .engine import lint_sql, suppressed_ids
 from .models import Finding
-
 from .rules import ALL_RULES
 
 app = typer.Typer(help="Linter for unsafe PostgreSQL migrations.")

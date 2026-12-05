@@ -61,6 +61,7 @@ def to_sarif(findings: list[Finding]) -> str:
                         "rules": [
                             {
                                 "id": r.id,
+                                "helpUri": f"{REPO_URL}/blob/main/docs/rules/{r.id}.md",
                                 "shortDescription": {"text": r.title},
                                 "fullDescription": {"text": r.why},
                                 "help": {"text": r.fix},
