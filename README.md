@@ -1,271 +1,275 @@
-# MigrationLint
+# pg-migration-lint
+
 ![CI](https://github.com/adsetsuko0/pg-migration-lint/actions/workflows/ci.yml/badge.svg)
+[![PyPI](https://img.shields.io/pypi/v/pg-migration-lint)](https://pypi.org/project/pg-migration-lint/)
+![Python](https://img.shields.io/pypi/pyversions/pg-migration-lint)
+![License](https://img.shields.io/github/license/adsetsuko0/pg-migration-lint)
 
+Static analyzer that detects **unsafe PostgreSQL migrations** before they reach production.
 
-**A static linter for potentially unsafe PostgreSQL migrations.**
+A plain `CREATE INDEX` or `SET NOT NULL` on a large table takes a lock that blocks queries
+for minutes. It looks harmless in review and on a small dev database, then takes production
+down. `pgmlint` catches these operations in CI or pre-commit and tells you **what will be
+locked, why it hurts, and how to rewrite it safely**.
 
-MigrationLint analyzes PostgreSQL SQL migrations and detects operations that may cause long locks, table rewrites, or application compatibility problems.
-
-It supports plain SQL files and Alembic migrations through offline SQL generation.
-
-MigrationLint does not connect to a database or execute migrations.
 
 ## Features
 
-- Detect potentially unsafe PostgreSQL schema changes.
-- Analyze individual SQL files or entire directories.
-- Analyze Alembic migrations in offline mode.
-- Explain why an operation may be dangerous.
-- Suggest safer migration alternatives.
-- Suppress individual rules.
-- Configure disabled rules in `pyproject.toml`.
-- Export reports as text, JSON, SARIF, and GitHub Actions annotations.
-- Integrate with pre-commit and GitHub Actions.
+- Parses SQL with PostgreSQL's real parser ([pglast](https://github.com/lelit/pglast)), not regexes
+- 10 rules, each with an explanation and a safe rewrite
+- Alembic support: runs Alembic in offline mode (no database needed) and maps findings back to migration files
+- Output formats for CI: human-readable text, JSON, SARIF (GitHub Code Scanning), GitHub annotations
+- Error / warning severity and a configurable exit code
+- Inline suppression and `pyproject.toml` configuration
+- pre-commit hooks and a GitHub Action
 
-## Usage
-
-### Lint SQL files
+## Installation
 
 ```bash
-pgmlint lint examples/bad.sql
+pip install pg-migration-lint
+# or
+uv tool install pg-migration-lint
 ```
 
-Analyze all SQL files in a directory:
+Requires Python 3.11+. The command is `pgmlint`.
+
+## Quick start
+
+Lint SQL files or whole directories:
 
 ```bash
-pgmlint lint examples
+pgmlint lint migrations/001_add_index.sql
+pgmlint lint migrations/
 ```
 
-### Lint Alembic migrations
+Example output:
+
+```text
+examples/bad.sql:1  MIG001 CREATE INDEX without CONCURRENTLY (error)
+    SQL: CREATE INDEX idx_users_email ON users (email);
+    Why: Takes a SHARE lock: all writes (INSERT/UPDATE/DELETE) to the table are blocked
+         for the whole index build. Duration grows with table size.
+    Fix: Use CREATE INDEX CONCURRENTLY. In Alembic run it inside
+         op.get_context().autocommit_block() since it cannot run in a transaction.
+
+3 error(s), 1 warning(s)
+```
+
+Read about any rule from the terminal:
 
 ```bash
-pgmlint alembic
+pgmlint explain MIG004
 ```
 
-Specify a revision range:
+## Alembic
 
 ```bash
-pgmlint alembic --range base:head
+pgmlint alembic                          # whole history: base:head
+pgmlint alembic --range abc123:head      # only new revisions
+pgmlint alembic -c path/to/alembic.ini
 ```
 
-MigrationLint generates SQL using Alembic offline mode and analyzes it without connecting to a database or executing migrations.
+`pgmlint alembic` runs `alembic upgrade <range> --sql` (offline mode, **no database
+connection**), splits the generated SQL by revision, lints each part and reports the
+migration file it came from.
+
+
+`--range A:B` lints only the revisions **after** `A` up to `B` (the start revision itself is
+excluded, like in Alembic). Use the last revision already deployed to production as `A`:
+
+```bash
+alembic history                                # find the revision id
+pgmlint alembic --range 2407c5362353:head      # lint only newer migrations
+```
+
+If the range contains no new revisions, `pgmlint` reports "No problems found".
+
+Notes:
+
+- Install `pg-migration-lint` in the **same environment as your project**, so Alembic and
+  your `env.py` imports resolve.
+- On an existing project, lint only new revisions with `--range <last-deployed-revision>:head`.
+  Linting the whole history reports every old migration.
+- Findings in Alembic mode point to the migration file, not to a line inside it, because
+  the SQL is generated.
+
+### Writing safe Alembic migrations
+
+`CREATE INDEX CONCURRENTLY` cannot run inside a transaction:
+
+```python
+def upgrade() -> None:
+    op.execute("SET lock_timeout = '5s'")
+    with op.get_context().autocommit_block():
+        op.create_index(
+            "idx_users_email", "users", ["email"], postgresql_concurrently=True
+        )
+```
 
 ## Rules
 
-MigrationLint currently provides 10 detection rules.
-
-| ID | Severity | What it detects | Safer alternative |
+| ID | Severity | Detects | Safe alternative |
 |---|---|---|---|
-| MIG001 | error | `CREATE INDEX` without `CONCURRENTLY` | Use `CREATE INDEX CONCURRENTLY` inside an Alembic `autocommit_block()`. |
-| MIG002 | error | Adding a column with a volatile `DEFAULT` | Add the column without a default, backfill in batches, then set the default separately. |
-| MIG003 | error | `ALTER COLUMN SET NOT NULL` | Add a `CHECK ... NOT VALID` constraint, validate it, then set `NOT NULL`. |
-| MIG004 | error | Adding a foreign key without `NOT VALID` | Add the foreign key using `NOT VALID`, then run `VALIDATE CONSTRAINT`. |
-| MIG005 | error | Adding a `CHECK` constraint without `NOT VALID` | Add it using `NOT VALID`, then validate it separately. |
-| MIG006 | warning | Potentially expensive column type changes | Consider an expand-and-contract migration with a new column and batched data migration. |
-| MIG007 | error | Adding a `UNIQUE` or `PRIMARY KEY` constraint directly | Build a unique index concurrently and attach it as a constraint where supported. |
-| MIG008 | warning | Dropping a column | Stop using the column first, then drop it in a later migration. |
-| MIG009 | warning | Renaming a table or column | Use an expand-and-contract migration to maintain application compatibility. |
-| MIG010 | warning | Missing `lock_timeout` | Set a reasonable `lock_timeout` at the beginning of the migration. |
+| [MIG001](docs/rules/MIG001.md) | error | `CREATE INDEX` without `CONCURRENTLY` | `CREATE INDEX CONCURRENTLY` |
+| [MIG002](docs/rules/MIG002.md) | error | `ADD COLUMN` with a volatile `DEFAULT` (table rewrite) | nullable column, batched backfill, then `SET DEFAULT` |
+| [MIG003](docs/rules/MIG003.md) | error | `ALTER COLUMN SET NOT NULL` | `CHECK ... NOT VALID`, `VALIDATE CONSTRAINT`, then `SET NOT NULL` |
+| [MIG004](docs/rules/MIG004.md) | error | `ADD FOREIGN KEY` without `NOT VALID` | `NOT VALID`, then `VALIDATE CONSTRAINT` |
+| [MIG005](docs/rules/MIG005.md) | error | `ADD CHECK` without `NOT VALID` | `NOT VALID`, then `VALIDATE CONSTRAINT` |
+| [MIG006](docs/rules/MIG006.md) | warning | `ALTER COLUMN TYPE` | new column, backfill, switch over, drop old |
+| [MIG007](docs/rules/MIG007.md) | error | `ADD UNIQUE` / `PRIMARY KEY` building an index under lock | `CREATE UNIQUE INDEX CONCURRENTLY`, then `ADD CONSTRAINT ... USING INDEX` |
+| [MIG008](docs/rules/MIG008.md) | warning | `DROP COLUMN` | expand/contract across releases |
+| [MIG009](docs/rules/MIG009.md) | warning | `RENAME COLUMN` / `RENAME TABLE` | expand/contract across releases |
+| [MIG010](docs/rules/MIG010.md) | warning | no `SET lock_timeout` in a file with risky operations | `SET lock_timeout = '5s'` |
 
-The severity indicates the default classification of a finding, not a guarantee that an operation will cause an outage. Review findings in the context of your PostgreSQL version, schema, workload, and deployment strategy.
+A note on `ADD COLUMN ... DEFAULT`: since PostgreSQL 11, adding a column with a **constant**
+default is instant. Only volatile defaults (`random()`, `gen_random_uuid()`, ...) rewrite the
+table, so `pgmlint` flags only those. `now()` is stable and is not flagged.
 
-## Output formats
+## Output formats and exit codes
 
-MigrationLint supports four output formats:
+```bash
+pgmlint lint migrations/ --format text      # default
+pgmlint lint migrations/ --format json
+pgmlint lint migrations/ --format sarif --output results.sarif
+pgmlint lint migrations/ --format github    # GitHub Actions annotations
+```
 
-| Format | Description |
+`--fail-on` controls the exit code:
+
+| Value | Exit code 1 when |
 |---|---|
-| `text` | Human-readable terminal output |
-| `json` | Machine-readable JSON |
-| `sarif` | SARIF 2.1.0 report for code scanning |
-| `github` | GitHub Actions workflow annotations |
+| `error` (default) | at least one error |
+| `warning` | any finding |
+| `never` | never (reports only) |
 
-Examples:
-
-```bash
-pgmlint lint examples/bad.sql --format text
-pgmlint lint examples/bad.sql --format json
-pgmlint lint examples/bad.sql --format sarif
-pgmlint lint examples/bad.sql --format github
-```
-
-Save a report to a file:
-
-```bash
-pgmlint lint examples/bad.sql --format sarif --output results.sarif
-```
-
-### Exit codes and `--fail-on`
-
-Control when MigrationLint exits with code `1`:
-
-```bash
-pgmlint lint examples --fail-on error
-pgmlint lint examples --fail-on warning
-pgmlint lint examples --fail-on never
-```
-
-| Value | Behavior |
-|---|---|
-| `error` | Exit with code 1 if at least one error is found. |
-| `warning` | Exit with code 1 if any finding is found, including warnings. |
-| `never` | Always exit with code 0, regardless of findings. |
-
-The default is `--fail-on error`.
+Exit code 2 means a tool error (for example, Alembic failed to run).
 
 ## Configuration
 
-Configure MigrationLint in `pyproject.toml`:
+In `pyproject.toml`:
 
 ```toml
 [tool.pgmlint]
-disable = ["MIG001", "MIG009"]
+disable = ["MIG009"]
 ```
-
-Disabled rules are skipped during analysis.
 
 ## Suppressing rules
 
-You can suppress individual findings when an operation has been reviewed and is intentionally used.
-
-### SQL files
-
-Add a comment immediately above the SQL statement:
+**SQL files:** put a comment on the line directly above the statement.
 
 ```sql
 -- pgmlint: disable=MIG001
-CREATE INDEX idx_users_email ON users (email);
+CREATE INDEX idx_small ON tiny_table (a);
 ```
 
-### Alembic migrations
+Several rules: `-- pgmlint: disable=MIG001,MIG003`. Use `disable=all` to skip every rule for
+that statement. For MIG010, a comment anywhere in the file works.
 
-Add a Python comment immediately above the operation:
+**Alembic migrations:** add a comment anywhere in the migration file. It applies to the
+whole migration.
 
 ```python
 # pgmlint: disable=MIG001
-op.create_index("idx_users_email", "users", ["email"])
 ```
 
-Suppressions should be used sparingly and only when the operation has been reviewed.
+## CI integration
 
-## pre-commit
-
-Add MigrationLint to your `.pre-commit-config.yaml`:
-
-```yaml
-repos:
-  - repo: https://github.com/adsetsuko0/pg-migration-lint
-    rev: v0.1.0
-    hooks:
-      - id: pgmlint
-```
-
-The SQL hook checks `.sql` files before each commit.
-
-To test the hook locally:
-
-```bash
-pre-commit try-repo . pgmlint --files examples/bad.sql
-```
-
-### Alembic pre-commit hook
-
-The repository also provides `pgmlint-alembic` for checking Alembic migrations:
-
-```yaml
-repos:
-  - repo: https://github.com/adsetsuko0/pg-migration-lint
-    rev: v0.1.0
-    hooks:
-      - id: pgmlint-alembic
-```
-
-This hook uses the system environment. Make sure `pgmlint`, Alembic, and the project's migration dependencies are installed and available in that environment.
-
-## GitHub Actions
-
-MigrationLint provides a composite GitHub Action.
-
-Add the following step to your workflow:
+### GitHub Actions
 
 ```yaml
 - uses: actions/checkout@v4
-
-- name: Lint PostgreSQL migrations
-  uses: adsetsuko0/pg-migration-lint@main
+- uses: adsetsuko0/pg-migration-lint@v0.1.0
   with:
-    paths: "migrations/"
-    format: "github"
-    fail-on: "error"
+    paths: migrations/
+    format: github      # inline annotations on the pull request
 ```
 
-The `paths` input accepts space-separated SQL files or directories.
+Inputs: `paths`, `format` (`text | json | sarif | github`), `fail-on`, `output`.
+The action lints `.sql` files. For Alembic projects, install the package in your own job and
+run `pgmlint alembic`.
 
-### SARIF and GitHub Code Scanning
-
-Generate a SARIF report and upload it to GitHub Code Scanning:
+Upload findings to GitHub Code Scanning:
 
 ```yaml
-name: Migration lint
-
-on:
-  pull_request:
-
 permissions:
   contents: read
   security-events: write
-
-jobs:
-  lint:
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Generate SARIF report
-        uses: adsetsuko0/pg-migration-lint@main
-        with:
-          paths: "migrations/"
-          format: "sarif"
-          output: "results.sarif"
-          fail-on: "never"
-
-      - name: Upload SARIF
-        uses: github/codeql-action/upload-sarif@v3
-        with:
-          sarif_file: results.sarif
+steps:
+  - uses: actions/checkout@v4
+  - uses: adsetsuko0/pg-migration-lint@v0.1.0
+    with:
+      paths: migrations/
+      format: sarif
+      output: results.sarif
+      fail-on: never
+  - uses: github/codeql-action/upload-sarif@v3
+    with:
+      sarif_file: results.sarif
 ```
 
-Using `fail-on: never` allows the SARIF upload step to run even when findings are present. The report still contains the detected issues.
+### pre-commit
+
+```yaml
+repos:
+  - repo: https://github.com/adsetsuko0/pg-migration-lint
+    rev: v0.1.0
+    hooks:
+      - id: pgmlint            # lints changed .sql files
+```
+
+For Alembic projects there is also `pgmlint-alembic`. It uses `language: system`, so
+`pgmlint` and Alembic must be installed in your active environment:
+
+```yaml
+      - id: pgmlint-alembic
+        args: ["--range", "abc123:head"]   # optional: only new revisions
+```
+
+## How it compares
+
+| Tool | Focus |
+|---|---|
+| [squawk](https://github.com/sbdchd/squawk) | Linter for PostgreSQL migration SQL, framework-independent |
+| [strong_migrations](https://github.com/ankane/strong_migrations) | Rails / Ruby |
+| [django-migration-linter](https://github.com/3YOURMIND/django-migration-linter) | Django |
+| **pgmlint** | Alembic-first workflow, installs with `pip`, every rule explains the lock and the safe rewrite |
+
+If you do not use Alembic, squawk is a mature alternative worth a look. `pgmlint` aims to be
+the most convenient option for Python / Alembic teams.
 
 ## Known limitations
 
-- **Static analysis only.** MigrationLint does not connect to PostgreSQL, execute migrations, measure actual lock duration, or inspect table sizes.
-- **MIG006 may produce false positives.** Some column type changes are safe or inexpensive, but the static analyzer cannot determine every case from SQL alone.
-- **Alembic source line numbers are unavailable.** Findings identify the migration file, but generated SQL is not currently mapped back to exact Python source lines.
-- **Full Alembic history analysis.** The default `base:head` range analyzes the complete migration history, which may take longer in projects with many revisions.
-- **Context matters.** The safety of an operation depends on PostgreSQL version, table structure, data, workload, and deployment strategy.
+- PostgreSQL only.
+- Rules do not yet take table size or PostgreSQL version into account, so some findings can be
+  false positives on small tables. Suppress them with a comment.
+- MIG006 flags every `ALTER COLUMN TYPE`, including safe changes such as increasing a
+  `varchar` length.
+- Alembic mode reports the migration file, not the line inside it.
+- Only offline SQL is analyzed. Data migrations written in Python (loops, `op.get_bind()`)
+  are not inspected.
+
+## Roadmap
+
+- Dynamic mode: run a migration against a test database and measure real lock waits via `pg_locks`
+- Table-size-aware severity
+- Baseline file for adopting the linter on existing projects
+- More rules (`ALTER TYPE ... ADD VALUE`, `REINDEX`, `VACUUM FULL`, `CLUSTER`)
+- Plugin system for custom rules
+- Django migrations support
 
 ## Development
 
-Set up the project:
-
 ```bash
+git clone https://github.com/adsetsuko0/pg-migration-lint
+cd pg-migration-lint
 uv sync
-```
-
-Run tests:
-
-```bash
-uv run pytest -v
-```
-
-Run Ruff:
-
-```bash
+uv run pytest
 uv run ruff check .
 ```
 
+Adding a rule: write a check function and a `Rule` entry in `src/pg_migration_lint/rules.py`,
+add "bad" and "safe" cases to `tests/test_rules.py`, and write `docs/rules/MIGxxx.md`.
+
 ## License
 
-See the repository for license information.
+MIT, see [LICENSE](LICENSE).
