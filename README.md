@@ -1,6 +1,6 @@
+# MigrationLint
 ![CI](https://github.com/adsetsuko0/pg-migration-lint/actions/workflows/ci.yml/badge.svg)
 
-# MigrationLint
 
 **A static linter for potentially unsafe PostgreSQL migrations.**
 
