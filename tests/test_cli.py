@@ -26,3 +26,16 @@ def test_directory_is_expanded(tmp_path):
     res = runner.invoke(app, ["lint", str(tmp_path), "--format", "json"])
     assert res.exit_code == 1
     assert '"MIG001"' in res.stdout
+
+
+def test_version():
+    res = runner.invoke(app, ["--version"])
+    assert res.exit_code == 0
+    assert res.stdout.strip()
+
+
+def test_explain():
+    res = runner.invoke(app, ["explain", "mig001"])
+    assert res.exit_code == 0
+    assert "MIG001" in res.stdout
+    assert runner.invoke(app, ["explain", "nope"]).exit_code == 2

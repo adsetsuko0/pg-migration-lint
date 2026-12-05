@@ -12,8 +12,38 @@ from .config import load_config
 from .engine import lint_sql, suppressed_ids
 from .models import Finding
 
+from .rules import ALL_RULES
+
 app = typer.Typer(help="Linter for unsafe PostgreSQL migrations.")
 console = Console()
+
+
+def _version_cb(value: bool):
+    if value:
+        typer.echo(reporters._version())
+        raise typer.Exit()
+
+
+@app.callback()
+def main(
+    version: bool = typer.Option(
+        False, "--version", callback=_version_cb, is_eager=True, help="Show version and exit"
+    ),
+):
+    """Linter for unsafe PostgreSQL migrations."""
+
+
+@app.command()
+def explain(rule_id: str = typer.Argument(..., help="Rule id, e.g. MIG001")):
+    """Show the details of a rule."""
+    rule = next((r for r in ALL_RULES if r.id == rule_id.upper()), None)
+    if rule is None:
+        console.print(f"[red]Unknown rule:[/] {escape(rule_id)}")
+        raise typer.Exit(code=2)
+    console.print(f"[bold]{rule.id}[/] {rule.title} ({rule.severity})")
+    console.print(f"[yellow]Why:[/] {rule.why}")
+    console.print(f"[green]Fix:[/] {rule.fix}")
+    
 
 SKIP_DIRS = {".venv", "venv", "node_modules", ".git", "__pycache__"}
 
