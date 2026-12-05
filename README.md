@@ -22,6 +22,7 @@ locked, why it hurts, and how to rewrite it safely**.
 - Error / warning severity and a configurable exit code
 - Inline suppression and `pyproject.toml` configuration
 - pre-commit hooks and a GitHub Action
+- Dynamic mode: run a migration in a disposable PostgreSQL container and measure real lock waits via pg_locks
 
 ## Installation
 
@@ -32,6 +33,13 @@ uv tool install pg-migration-lint
 ```
 
 Requires Python 3.11+. The command is `pgmlint`.
+
+
+For dynamic mode (needs Docker):
+
+```bash
+pip install "pg-migration-lint[dynamic]"
+```
 
 ## Quick start
 
@@ -106,6 +114,63 @@ def upgrade() -> None:
         )
 ```
 
+## Dynamic mode: measure real lock waits
+
+Static rules tell you what is *risky*. `pgmlint measure` shows what actually *happens*: it
+runs the migration on a real PostgreSQL (a throw-away Docker container), hammers the table
+with lock probes and reports how long reads and writes were blocked.
+
+```bash
+pip install "pg-migration-lint[dynamic]"
+pgmlint measure migration.sql --setup setup.sql --table users
+pgmlint measure --range 2407c5362353:head --setup schema_at_start.sql --table users
+```
+
+Example: a plain `CREATE INDEX` on a table with 2 million rows.
+
+```text
+Statements
+     4.66s  CREATE INDEX idx_users_email ON users (email);
+
+Heavy locks held by the migration
+  users: ShareLock, ~4.66s (blocks writes)
+
+Impact on users
+  Writes: longest wait 4650 ms
+  Reads: longest wait 9 ms
+```
+
+The same index built with `CREATE INDEX CONCURRENTLY`:
+
+```text
+Impact on users
+  Writes: longest wait 29 ms
+  Reads: longest wait 32 ms
+```
+
+How it works: one probe repeatedly takes a `ROW EXCLUSIVE` lock (what `INSERT/UPDATE/DELETE`
+need), another takes `ACCESS SHARE` (what `SELECT` needs), and a sampler reads `pg_locks`
+for the migration session every 20 ms. Statements run one by one, so
+`CREATE INDEX CONCURRENTLY` works.
+
+Options:
+
+| Option | Meaning |
+|---|---|
+| `--setup FILE` | SQL that creates and seeds the schema before the migration |
+| `--table NAME` | Table to probe (must exist before the migration) |
+| `--range A:B` | Take the migration from Alembic instead of a SQL file |
+| `--dsn URL` | Use your own database instead of Docker (asks for confirmation) |
+| `--image NAME` | Docker image, default `postgres:16` |
+| `--max-wait SEC` | Exit code 1 if a probe waits longer, default 1 s |
+
+Requires Docker, unless you pass `--dsn`. Use a throw-away database with `--dsn`: the setup
+script and the migration are executed on it.
+
+Limitations: only the table passed to `--table` is probed; locks shorter than ~20 ms may be
+missed; timings depend on data volume and hardware, so treat them as an estimate, not a
+guarantee.
+
 ## Rules
 
 | ID | Severity | Detects | Safe alternative |
@@ -178,7 +243,7 @@ whole migration.
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: adsetsuko0/pg-migration-lint@v0.1.0
+- uses: adsetsuko0/pg-migration-lint@v0.2.0
   with:
     paths: migrations/
     format: github      # inline annotations on the pull request
@@ -196,7 +261,7 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v4
-  - uses: adsetsuko0/pg-migration-lint@v0.1.0
+  - uses: adsetsuko0/pg-migration-lint@v0.2.0
     with:
       paths: migrations/
       format: sarif
@@ -247,10 +312,10 @@ the most convenient option for Python / Alembic teams.
 - Alembic mode reports the migration file, not the line inside it.
 - Only offline SQL is analyzed. Data migrations written in Python (loops, `op.get_bind()`)
   are not inspected.
+- Dynamic mode probes a single table and needs Docker (or your own database via --dsn).
 
 ## Roadmap
 
-- Dynamic mode: run a migration against a test database and measure real lock waits via `pg_locks`
 - Table-size-aware severity
 - Baseline file for adopting the linter on existing projects
 - More rules (`ALTER TYPE ... ADD VALUE`, `REINDEX`, `VACUUM FULL`, `CLUSTER`)
