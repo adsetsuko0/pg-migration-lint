@@ -73,3 +73,15 @@ def lint_sql(
             findings.append(Finding(LOCK_TIMEOUT_RULE, filename, first_line, ""))
 
     return findings
+
+
+
+
+def split_statements(sql: str) -> list[str]:
+    data = sql.encode("utf-8")
+    stmts = parse_sql(sql)
+    starts = [0] + [_byte_start(sql, data, s.stmt_location) for s in stmts[1:]]
+    ends = starts[1:] + [len(data)]
+    parts = (data[s:e].decode("utf-8", errors="replace").strip() for s, e in zip(starts, ends))
+    return [p for p in parts if p]
+

@@ -7,7 +7,13 @@ from rich.console import Console
 from rich.markup import escape
 
 from . import reporters
-from .alembic_support import find_revision_file, generate_sql, split_by_revision, versions_dir
+from .alembic_support import (
+    find_revision_file,
+    generate_sql,
+    split_by_revision,
+    strip_alembic_bookkeeping,
+    versions_dir,
+)
 from .config import load_config
 from .engine import lint_sql, suppressed_ids
 from .models import Finding
@@ -117,10 +123,10 @@ def _finish(findings: list[Finding], fmt: Format, output: Path | None, fail_on: 
 
 @app.command()
 def lint(
-    paths: list[Path] = typer.Argument(..., exists=True, help="SQL files or directories"),  # noqa: B008
-    fmt: Format = typer.Option(Format.text, "--format", "-f", help="Output format"),  # noqa: B008
-    output: Path | None = typer.Option(None, "--output", "-o", help="Write report to file"),  # noqa: B008
-    fail_on: FailOn = typer.Option(FailOn.error, "--fail-on", help="Exit 1 on: error|warning|never"),  # noqa: B008
+    paths: list[Path] = typer.Argument(..., exists=True, help="SQL files or directories"),
+    fmt: Format = typer.Option(Format.text, "--format", "-f", help="Output format"),
+    output: Path | None = typer.Option(None, "--output", "-o", help="Write report to file"),
+    fail_on: FailOn = typer.Option(FailOn.error, "--fail-on", help="Exit 1 on: error|warning|never"),
 ):
     """Lint plain .sql files."""
     cfg = load_config()
@@ -133,10 +139,10 @@ def lint(
 @app.command("alembic")
 def alembic_cmd(
     rng: str = typer.Option("base:head", "--range", "-r", help="Alembic revision range"),
-    config: Path = typer.Option(Path("alembic.ini"), "--config", "-c"),  # noqa: B008
-    fmt: Format = typer.Option(Format.text, "--format", "-f", help="Output format"),  # noqa: B008
-    output: Path | None = typer.Option(None, "--output", "-o", help="Write report to file"),  # noqa: B008
-    fail_on: FailOn = typer.Option(FailOn.error, "--fail-on", help="Exit 1 on: error|warning|never"),  # noqa: B008
+    config: Path = typer.Option(Path("alembic.ini"), "--config", "-c"),
+    fmt: Format = typer.Option(Format.text, "--format", "-f", help="Output format"),
+    output: Path | None = typer.Option(None, "--output", "-o", help="Write report to file"),
+    fail_on: FailOn = typer.Option(FailOn.error, "--fail-on", help="Exit 1 on: error|warning|never"),
 ):
     """Run Alembic in offline mode (--sql) and lint the generated SQL."""
     cfg = load_config()
@@ -156,3 +162,73 @@ def alembic_cmd(
         findings += [replace(f, line=0) for f in lint_sql(chunk, path, disabled)]
     _finish(findings, fmt, output, fail_on)
 
+
+
+def _print_measure(res, table: str, threshold: float, blocks_reads) -> None:
+    console.print("\n[bold]Statements[/]")
+    for stmt, secs in res.timings:
+        console.print(f"  {secs:7.2f}s  {escape(stmt[:90])}")
+
+    console.print("\n[bold]Heavy locks held by the migration[/]")
+    if not res.locks:
+        console.print("  none observed")
+    for (rel, mode), secs in sorted(res.locks.items(), key=lambda kv: -kv[1]):
+        blocks = "reads and writes" if mode in blocks_reads else "writes"
+        console.print(f"  {escape(rel)}: {mode}, ~{secs:.2f}s (blocks {blocks})")
+
+    console.print(f"\n[bold]Impact on {escape(table)}[/]")
+    for label, wait in (("Writes", res.max_write_wait), ("Reads", res.max_read_wait)):
+        color = "red" if wait >= threshold else "green"
+        console.print(f"  {label}: longest wait [{color}]{wait * 1000:.0f} ms[/]")
+
+    for w in res.warnings:
+        console.print(f"[yellow]Warning:[/] {escape(w)}")
+    if res.error:
+        console.print(f"[red]Migration failed:[/] {escape(res.error)}")
+
+
+@app.command("measure")
+def measure_cmd(
+    migration: Path | None = typer.Argument(None, exists=True, help="SQL file to run"),
+    table: str = typer.Option(..., "--table", "-t", help="Table to probe for lock waits"),
+    setup: Path | None = typer.Option(None, "--setup", exists=True, help="SQL that creates and seeds the schema"),
+    dsn: str | None = typer.Option(None, "--dsn", help="Use an existing database instead of Docker"),
+    image: str = typer.Option("postgres:16", "--image", help="Docker image"),
+    rng: str | None = typer.Option(None, "--range", "-r", help="Alembic range instead of a SQL file"),
+    config: Path = typer.Option(Path("alembic.ini"), "--config", "-c"),
+    max_wait: float = typer.Option(1.0, "--max-wait", help="Exit 1 if writes or reads wait longer (seconds)"),
+    yes: bool = typer.Option(False, "--yes", help="Do not ask for confirmation with --dsn"),
+):
+    """Run a migration on a real PostgreSQL and measure lock waits (needs the [dynamic] extra)."""
+    try:
+        from .dynamic import BLOCK_THRESHOLD, BLOCKS_READS, measure, temporary_postgres
+    except ImportError:
+        console.print("[red]Dynamic mode needs extras:[/] pip install 'pg-migration-lint[dynamic]'")
+        raise typer.Exit(code=2)
+
+    if migration is None and rng is None:
+        console.print("[red]Give a SQL file or --range for Alembic[/]")
+        raise typer.Exit(code=2)
+
+    try:
+        if migration is not None:
+            migration_sql = migration.read_text(encoding="utf-8")
+        else:
+            migration_sql = strip_alembic_bookkeeping(generate_sql(rng, config))
+        setup_sql = setup.read_text(encoding="utf-8") if setup else None
+
+        if dsn:
+            if not yes:
+                typer.confirm("Setup and migration will run on this database. Continue?", abort=True)
+            res = measure(dsn, setup_sql, migration_sql, table)
+        else:
+            console.print("Starting a temporary PostgreSQL in Docker (first run pulls the image)...")
+            with temporary_postgres(image) as url:
+                res = measure(url, setup_sql, migration_sql, table)
+    except RuntimeError as e:
+        console.print(f"[red]Error:[/] {escape(str(e))}")
+        raise typer.Exit(code=2)
+
+    _print_measure(res, table, BLOCK_THRESHOLD, BLOCKS_READS)
+    too_slow = max(res.max_write_wait, res.max_read_wait) > max_wait
+    raise typer.Exit(code=1 if (res.error or too_slow) else 0)

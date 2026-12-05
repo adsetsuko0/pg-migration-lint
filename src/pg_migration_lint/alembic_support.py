@@ -5,6 +5,15 @@ import sys
 from pathlib import Path
 
 RUNNING = re.compile(r"^-- Running upgrade (.*?) -> (\S+)", re.MULTILINE)
+_BOOKKEEPING = re.compile(
+    r"^(?:CREATE TABLE alembic_version\s*\(.*?\)\s*;"
+    r"|(?:UPDATE|INSERT INTO|DELETE FROM)\s+alembic_version\b[^;]*;)",
+    re.MULTILINE | re.DOTALL | re.IGNORECASE,
+)
+
+
+def strip_alembic_bookkeeping(sql: str) -> str:
+    return _BOOKKEEPING.sub("", sql)
 
 
 def generate_sql(rng: str, config: Path) -> str:

@@ -18,6 +18,9 @@ classifiers = [
 ]
 dependencies = ["pglast>=7", "typer>=0.12", "rich>=13"]
 
+[project.optional-dependencies]
+dynamic = ["psycopg[binary]>=3.1", "testcontainers[postgres]>=4.8"]
+
 [project.urls]
 Homepage = "https://github.com/adsetsuko0/pg-migration-lint"
 Repository = "https://github.com/adsetsuko0/pg-migration-lint"
@@ -44,6 +47,8 @@ dev = [
 
 [tool.ruff]
 line-length = 100
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["typer.Option", "typer.Argument", "pathlib.Path"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
