@@ -11,6 +11,7 @@ class Rule:
     why: str
     fix: str
     check: Callable[[ast.Node], bool]
+    severity: str = "error"  # "error" | "warning"
 
 
 @dataclass(frozen=True)

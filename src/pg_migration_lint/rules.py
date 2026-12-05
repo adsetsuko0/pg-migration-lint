@@ -128,6 +128,7 @@ RULES: list[Rule] = [
         "Add a new column, backfill in batches, switch the application over, drop the "
         "old column. If the change is known to be binary-compatible, suppress this rule.",
         _alter_column_type,
+        severity="warning",
     ),
     Rule(
         "MIG007",
@@ -146,6 +147,7 @@ RULES: list[Rule] = [
         "Expand/contract: stop using the column in code, deploy, and drop it in a "
         "later release.",
         _drop_column,
+        severity="warning",
     ),
     Rule(
         "MIG009",
@@ -153,5 +155,21 @@ RULES: list[Rule] = [
         "Instantly breaks every running application instance that uses the old name.",
         "Expand/contract: add the new name, migrate code and data, drop the old one later.",
         _rename,
+        severity="warning",
     ),
+    
 ]
+
+LOCK_TIMEOUT_RULE = Rule(
+    "MIG010",
+    "Missing lock_timeout",
+    "Without lock_timeout, a migration waiting for a lock queues behind a long-running "
+    "query, and every query arriving after it queues behind the migration: the table "
+    "appears frozen.",
+    "Run SET lock_timeout = '5s' (or SET LOCAL inside the transaction) at the start of "
+    "the migration and retry on failure.",
+    lambda stmt: False,  # файловое правило: проверяется в engine.py
+    severity="warning",
+)
+
+ALL_RULES = [*RULES, LOCK_TIMEOUT_RULE]

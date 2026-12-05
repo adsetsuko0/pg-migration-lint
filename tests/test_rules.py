@@ -4,7 +4,7 @@ from pg_migration_lint.engine import lint_sql
 
 
 def ids(sql: str) -> list[str]:
-    return [f.rule.id for f in lint_sql(sql)]
+    return [f.rule.id for f in lint_sql(sql, disabled={"MIG010"})]
 
 
 @pytest.mark.parametrize("sql, rule_id", [
@@ -49,7 +49,8 @@ def test_line_numbers():
 
 def test_inline_suppression():
     sql = "-- pgmlint: disable=MIG001\nCREATE INDEX i ON t (a);\nCREATE INDEX j ON t (b);"
-    assert [(f.rule.id, f.line) for f in lint_sql(sql)] == [("MIG001", 3)]
+    found = lint_sql(sql, disabled={"MIG010"})
+    assert [(f.rule.id, f.line) for f in found] == [("MIG001", 3)]
 
 
 def test_disabled_via_argument():
@@ -59,3 +60,16 @@ def test_disabled_via_argument():
 def test_non_ascii_comments_dont_shift_lines():
     sql = "-- комментарий\nSELECT 1;\nCREATE INDEX i ON t (a);"
     assert lint_sql(sql)[0].line == 3
+
+
+def test_missing_lock_timeout_is_reported():
+    assert [f.rule.id for f in lint_sql("CREATE INDEX i ON t (a);")] == ["MIG001", "MIG010"]
+
+
+def test_lock_timeout_present():
+    sql = "SET lock_timeout = '5s';\nCREATE INDEX i ON t (a);"
+    assert [f.rule.id for f in lint_sql(sql)] == ["MIG001"]
+
+
+def test_no_lock_timeout_warning_when_nothing_found():
+    assert lint_sql("SELECT 1;") == []
