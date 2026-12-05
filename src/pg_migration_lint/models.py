@@ -8,8 +8,8 @@ from pglast import ast
 class Rule:
     id: str
     title: str
-    why: str   # что заблокируется / почему опасно
-    fix: str   # как переписать безопасно
+    why: str
+    fix: str
     check: Callable[[ast.Node], bool]
 
 
@@ -18,3 +18,4 @@ class Finding:
     rule: Rule
     file: str
     line: int
+    snippet: str = ""

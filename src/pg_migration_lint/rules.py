@@ -1,6 +1,6 @@
 from pglast import ast
 from pglast.enums import AlterTableType as AT
-from pglast.enums import ConstrType
+from pglast.enums import ConstrType, ObjectType  # было: только ConstrType
 
 from .models import Rule
 
@@ -38,6 +38,43 @@ def _set_not_null(stmt) -> bool:
     return any(cmd.subtype == AT.AT_SetNotNull for cmd in _cmds(stmt))
 
 
+
+def _add_constraints(stmt):
+    for cmd in _cmds(stmt):
+        if cmd.subtype == AT.AT_AddConstraint and isinstance(cmd.def_, ast.Constraint):
+            yield cmd.def_
+
+
+def _fk_not_valid_missing(stmt) -> bool:
+    return any(c.contype == ConstrType.CONSTR_FOREIGN and not c.skip_validation
+               for c in _add_constraints(stmt))
+
+
+def _check_not_valid_missing(stmt) -> bool:
+    return any(c.contype == ConstrType.CONSTR_CHECK and not c.skip_validation
+               for c in _add_constraints(stmt))
+
+
+def _alter_column_type(stmt) -> bool:
+    return any(cmd.subtype == AT.AT_AlterColumnType for cmd in _cmds(stmt))
+
+
+def _add_unique_or_pk(stmt) -> bool:
+    # USING INDEX (c.indexname задан) безопасен: индекс уже построен
+    return any(c.contype in (ConstrType.CONSTR_UNIQUE, ConstrType.CONSTR_PRIMARY)
+               and not c.indexname
+               for c in _add_constraints(stmt))
+
+
+def _drop_column(stmt) -> bool:
+    return any(cmd.subtype == AT.AT_DropColumn for cmd in _cmds(stmt))
+
+
+def _rename(stmt) -> bool:
+    return isinstance(stmt, ast.RenameStmt) and stmt.renameType in (
+        ObjectType.OBJECT_COLUMN, ObjectType.OBJECT_TABLE)
+
+
 RULES: list[Rule] = [
     Rule(
         "MIG001",
@@ -64,5 +101,57 @@ RULES: list[Rule] = [
         "Add CHECK (col IS NOT NULL) NOT VALID, then VALIDATE CONSTRAINT, "
         "then SET NOT NULL (on PG12+ the scan is skipped).",
         _set_not_null,
+    ),
+
+
+        Rule(
+        "MIG004",
+        "ADD FOREIGN KEY without NOT VALID",
+        "Validates every existing row while holding SHARE ROW EXCLUSIVE lock on both "
+        "tables: writes are blocked for the duration of the scan.",
+        "ADD CONSTRAINT ... NOT VALID, then ALTER TABLE ... VALIDATE CONSTRAINT in a "
+        "separate step (it only takes a SHARE UPDATE EXCLUSIVE lock).",
+        _fk_not_valid_missing,
+    ),
+    Rule(
+        "MIG005",
+        "ADD CHECK constraint without NOT VALID",
+        "Scans the whole table to validate the constraint under ACCESS EXCLUSIVE lock.",
+        "ADD CONSTRAINT ... CHECK (...) NOT VALID, then VALIDATE CONSTRAINT separately.",
+        _check_not_valid_missing,
+    ),
+    Rule(
+        "MIG006",
+        "ALTER COLUMN TYPE",
+        "Most type changes rewrite the whole table and rebuild its indexes under "
+        "ACCESS EXCLUSIVE lock. Some changes are safe (e.g. increasing varchar length).",
+        "Add a new column, backfill in batches, switch the application over, drop the "
+        "old column. If the change is known to be binary-compatible, suppress this rule.",
+        _alter_column_type,
+    ),
+    Rule(
+        "MIG007",
+        "ADD UNIQUE / PRIMARY KEY constraint",
+        "Builds a unique index while holding ACCESS EXCLUSIVE lock: reads and writes "
+        "are blocked until it finishes.",
+        "CREATE UNIQUE INDEX CONCURRENTLY first, then "
+        "ADD CONSTRAINT ... UNIQUE USING INDEX <index> (instant).",
+        _add_unique_or_pk,
+    ),
+    Rule(
+        "MIG008",
+        "DROP COLUMN",
+        "The lock itself is short, but application instances that still use the column "
+        "start failing as soon as the migration runs.",
+        "Expand/contract: stop using the column in code, deploy, and drop it in a "
+        "later release.",
+        _drop_column,
+    ),
+    Rule(
+        "MIG009",
+        "RENAME COLUMN / TABLE",
+        "Instantly breaks every running application instance that uses the old name.",
+        "Expand/contract: add the new name, migrate code and data, drop the old one later.",
+        _rename,
     ),
 ]

@@ -3,7 +3,7 @@ name = "pg-migration-lint"
 version = "0.1.0"
 description = "Static analyzer that detects unsafe PostgreSQL migrations in Alembic projects"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = ["pglast>=7", "typer>=0.12", "rich>=13"]
 
 [project.scripts]
@@ -14,7 +14,12 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.10"]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+    "mypy>=1.10",
+    "alembic>=1.20.1",
+]
 
 [tool.ruff]
 line-length = 100
