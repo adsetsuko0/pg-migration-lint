@@ -1,6 +1,6 @@
 from pglast import ast
 from pglast.enums import AlterTableType as AT
-from pglast.enums import ConstrType, ObjectType  # было: только ConstrType
+from pglast.enums import ConstrType, ObjectType, ReindexObjectType
 
 from .models import Rule
 
@@ -23,6 +23,19 @@ def _is_volatile(expr) -> bool:
 
 def _index_not_concurrent(stmt) -> bool:
     return isinstance(stmt, ast.IndexStmt) and not stmt.concurrent
+
+
+def _reindex_not_concurrent(stmt) -> bool:
+    if not isinstance(stmt, ast.ReindexStmt) or stmt.kind == ReindexObjectType.REINDEX_OBJECT_SYSTEM:
+        return False
+    for option in stmt.params or ():
+        if option.defname == "concurrently":
+            if isinstance(option.arg, ast.Integer):
+                return option.arg.ival == 0
+            return isinstance(option.arg, ast.String) and option.arg.sval.lower() in {
+                "false", "off", "no", "0",
+            }
+    return True
 
 
 def _add_column_volatile_default(stmt) -> bool:
@@ -156,6 +169,13 @@ RULES: list[Rule] = [
         "Expand/contract: add the new name, migrate code and data, drop the old one later.",
         _rename,
         severity="warning",
+    ),
+    Rule(
+        "MIG011",
+        "REINDEX without CONCURRENTLY",
+        "A regular index rebuild blocks writes to the table until it finishes.",
+        "On PostgreSQL 12+, use REINDEX INDEX CONCURRENTLY index_name outside a transaction.",
+        _reindex_not_concurrent,
     ),
     
 ]
