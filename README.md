@@ -16,7 +16,7 @@ locked, why it hurts, and how to rewrite it safely**.
 ## Features
 
 - Parses SQL with PostgreSQL's real parser ([pglast](https://github.com/lelit/pglast)), not regexes
-- 10 rules, each with an explanation and a safe rewrite
+- 11 rules, each with an explanation and a safe rewrite
 - Alembic support: runs Alembic in offline mode (no database needed) and maps findings back to migration files
 - Output formats for CI: human-readable text, JSON, SARIF (GitHub Code Scanning), GitHub annotations
 - Error / warning severity and a configurable exit code
@@ -185,6 +185,7 @@ guarantee.
 | [MIG008](docs/rules/MIG008.md) | warning | `DROP COLUMN` | expand/contract across releases |
 | [MIG009](docs/rules/MIG009.md) | warning | `RENAME COLUMN` / `RENAME TABLE` | expand/contract across releases |
 | [MIG010](docs/rules/MIG010.md) | warning | no `SET lock_timeout` in a file with risky operations | `SET lock_timeout = '5s'` |
+| [MIG011](docs/rules/MIG011.md) | error | `REINDEX` without `CONCURRENTLY` | `REINDEX INDEX CONCURRENTLY` on PostgreSQL 12+ |
 
 A note on `ADD COLUMN ... DEFAULT`: since PostgreSQL 11, adding a column with a **constant**
 default is instant. Only volatile defaults (`random()`, `gen_random_uuid()`, ...) rewrite the

@@ -10,6 +10,10 @@ def ids(sql: str) -> list[str]:
 @pytest.mark.parametrize("sql, rule_id", [
     ("CREATE INDEX i ON t (a);", "MIG001"),
     ("CREATE UNIQUE INDEX i ON t (a);", "MIG001"),
+    ("REINDEX INDEX public.i;", "MIG011"),
+    ("REINDEX (VERBOSE) TABLE t;", "MIG011"),
+    ("REINDEX (CONCURRENTLY OFF) SCHEMA public;", "MIG011"),
+    ("REINDEX (CONCURRENTLY 0) INDEX i;", "MIG011"),
     ("ALTER TABLE t ADD COLUMN c uuid DEFAULT gen_random_uuid();", "MIG002"),
     ("ALTER TABLE t ALTER COLUMN c SET NOT NULL;", "MIG003"),
     # --- новые ---
@@ -28,6 +32,11 @@ def test_bad_sql_is_flagged(sql, rule_id):
 
 @pytest.mark.parametrize("sql", [
     "CREATE INDEX CONCURRENTLY i ON t (a);",
+    "REINDEX TABLE CONCURRENTLY t;",
+    "REINDEX (VERBOSE, CONCURRENTLY) INDEX i;",
+    "REINDEX (CONCURRENTLY true) SCHEMA public;",
+    "REINDEX (CONCURRENTLY 1) INDEX i;",
+    "REINDEX SYSTEM db;",
     "ALTER TABLE t ADD COLUMN c int DEFAULT 0;",
     "ALTER TABLE t ADD COLUMN c timestamptz DEFAULT now();",
     "ALTER TABLE t ALTER COLUMN c DROP NOT NULL;",
